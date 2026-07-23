@@ -1,0 +1,22 @@
+kind = "web"
+previewPath = "/"
+title = "BI Readiness Analyzer"
+version = "1.0.0"
+id = "artifacts/bi-analyzer"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 20278
+
+[services.development]
+run = "streamlit run /home/runner/workspace/artifacts/bi-analyzer/app.py --server.port $PORT --server.address 0.0.0.0"
+
+[services.production]
+serve = "static"
+publicDir = "artifacts/bi-analyzer/dist/public"
+
+[services.env]
+PORT = "20278"
+BASE_PATH = "/"
