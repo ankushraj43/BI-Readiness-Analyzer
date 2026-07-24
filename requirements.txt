@@ -12,3 +12,6 @@ openpyxl
 pandas
 plotly
 streamlit
+fpdf
+google-genai
+sift-stack-py

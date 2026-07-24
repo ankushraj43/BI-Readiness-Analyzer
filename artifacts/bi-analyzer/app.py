@@ -4,6 +4,9 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import io
+import os
+from google import genai
+from fpdf import FPDF
 
 st.set_page_config(
     page_title="BI Readiness Analyzer",
@@ -13,7 +16,11 @@ st.set_page_config(
 st.title("📊 BI Readiness Analyzer")
 st.markdown("Upload a CSV or Excel file to assess your data's readiness for Business Intelligence.")
 
-# --- Analysis Functions (added for Step 3) ---
+# --- Gemini Client ---
+client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+
+# --- Step 3: Profiling, Validation, Cleansing Functions ---
 
 def profile_dataframe(df):
     profile = {}
@@ -108,6 +115,72 @@ def generate_cleansing_suggestions(df, issues, profile):
     return suggestions
 
 
+# --- Step 4: Chart Recommendation Engine + Gemini Report ---
+
+def classify_columns(df):
+    classification = {}
+    for col in df.columns:
+        if pd.api.types.is_datetime64_any_dtype(df[col]) or 'date' in col.lower():
+            classification[col] = 'datetime'
+        elif pd.api.types.is_numeric_dtype(df[col]):
+            classification[col] = 'numeric'
+        elif df[col].nunique() / len(df) > 0.9:
+            classification[col] = 'identifier'
+        else:
+            classification[col] = 'categorical'
+    return classification
+
+
+def recommend_charts(df, classification):
+    recommendations = []
+    numeric_cols = [c for c, t in classification.items() if t == 'numeric']
+    categorical_cols = [c for c, t in classification.items() if t == 'categorical']
+    datetime_cols = [c for c, t in classification.items() if t == 'datetime']
+
+    if datetime_cols and numeric_cols:
+        recommendations.append({"kpi": f"{numeric_cols[0]} Trend Over Time", "chart": "Line Chart",
+                                 "why": "Shows performance trends over time", "x": datetime_cols[0], "y": numeric_cols[0]})
+    if categorical_cols and numeric_cols:
+        recommendations.append({"kpi": f"Total {numeric_cols[0]} by {categorical_cols[0]}", "chart": "Bar Chart",
+                                 "why": "Compares totals across categories", "x": categorical_cols[0], "y": numeric_cols[0]})
+    if len(numeric_cols) >= 2:
+        recommendations.append({"kpi": f"{numeric_cols[0]} vs {numeric_cols[1]}", "chart": "Scatter Plot",
+                                 "why": "Reveals correlation between two metrics", "x": numeric_cols[0], "y": numeric_cols[1]})
+    if categorical_cols:
+        recommendations.append({"kpi": f"Share by {categorical_cols[0]}", "chart": "Pie/Treemap",
+                                 "why": "Shows composition/proportion", "x": categorical_cols[0], "y": None})
+    return recommendations
+
+
+def generate_bi_readiness_report(profile, issues, suggestions, chart_recs):
+    context = f"""
+    Data quality issues: {issues}
+    Cleansing suggestions: {suggestions}
+    Recommended KPIs/charts: {[r['kpi'] + ' (' + r['chart'] + ')' for r in chart_recs]}
+    Missing data: {profile['missing']}
+    """
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=f"""You are a senior BI consultant. Based on this analysis, write:
+        1. A BI Readiness Score out of 10 with justification
+        2. Top 3 priority fixes before building dashboards
+        3. What this data is well-suited to visualize in Tableau/Power BI
+        Be specific and concise.\n\n{context}"""
+    )
+    return response.text
+
+
+# --- Step 6: PDF Export ---
+
+def generate_pdf_report(findings_text):
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Arial", size=12)
+    pdf.cell(200, 10, txt="BI Readiness Report", ln=True, align='C')
+    pdf.multi_cell(0, 10, txt=f"\n{findings_text}")
+    return pdf.output(dest='S').encode('latin1')
+
+
 # --- File Upload ---
 uploaded_file = st.file_uploader(
     "Upload your data file",
@@ -137,7 +210,7 @@ if uploaded_file is not None:
         preview_rows = st.slider("Rows to preview", min_value=5, max_value=min(100, df.shape[0]), value=10)
         st.dataframe(df.head(preview_rows), use_container_width=True)
 
-        # --- Step 3: Profiling, Validation, Cleansing (added) ---
+        # --- Step 3: Profiling, Validation, Cleansing ---
         profile, corr_matrix = profile_dataframe(df)
         issues = validate_dataframe(df)
         suggestions = generate_cleansing_suggestions(df, issues, profile)
@@ -153,6 +226,42 @@ if uploaded_file is not None:
             st.table(pd.DataFrame(suggestions))
         else:
             st.info("No cleansing needed.")
+
+        # --- Step 4: Chart Recommendations ---
+        st.subheader("📊 Recommended KPIs & Visualizations")
+        classification = classify_columns(df)
+        chart_recs = recommend_charts(df, classification)
+
+        for rec in chart_recs:
+            st.markdown(f"**{rec['kpi']}** — *{rec['chart']}*")
+            st.caption(rec['why'])
+            if rec['chart'] == "Line Chart":
+                fig = px.line(df.sort_values(rec['x']), x=rec['x'], y=rec['y'])
+            elif rec['chart'] == "Bar Chart":
+                agg = df.groupby(rec['x'])[rec['y']].sum().reset_index().sort_values(rec['y'], ascending=False).head(10)
+                fig = px.bar(agg, x=rec['x'], y=rec['y'])
+            elif rec['chart'] == "Scatter Plot":
+                fig = px.scatter(df, x=rec['x'], y=rec['y'])
+            elif rec['chart'] == "Pie/Treemap":
+                agg = df[rec['x']].value_counts().reset_index()
+                agg.columns = [rec['x'], 'count']
+                fig = px.pie(agg, names=rec['x'], values='count')
+            st.plotly_chart(fig, use_container_width=True)
+            st.divider()
+
+        # --- Step 4: Gemini BI Readiness Report ---
+        if st.button("Generate BI Readiness Report"):
+            with st.spinner("Assessing BI readiness..."):
+                report = generate_bi_readiness_report(profile, issues, suggestions, chart_recs)
+                st.session_state['report'] = report
+                st.subheader("📋 BI Readiness Report")
+                st.markdown(report)
+
+        # --- Step 6: PDF Export ---
+        if 'report' in st.session_state:
+            if st.button("Download PDF Report"):
+                pdf_bytes = generate_pdf_report(st.session_state['report'])
+                st.download_button("Download", data=pdf_bytes, file_name="bi_readiness_report.pdf")
 
     except Exception as e:
         st.error(f"❌ Error loading file: {e}")
