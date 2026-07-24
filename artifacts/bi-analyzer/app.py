@@ -236,7 +236,12 @@ if uploaded_file is not None:
             st.markdown(f"**{rec['kpi']}** — *{rec['chart']}*")
             st.caption(rec['why'])
             if rec['chart'] == "Line Chart":
-                fig = px.line(df.sort_values(rec['x']), x=rec['x'], y=rec['y'])
+                tmp = df[[rec['x'], rec['y']]].copy()
+                tmp[rec['x']] = pd.to_datetime(tmp[rec['x']], errors='coerce')
+                tmp = tmp.dropna(subset=[rec['x']])
+                tmp = tmp.set_index(rec['x']).resample('ME')[rec['y']].sum().reset_index()
+                tmp[rec['x']] = tmp[rec['x']].dt.strftime('%Y-%m')
+                fig = px.line(tmp, x=rec['x'], y=rec['y'], labels={rec['x']: 'Month'})
             elif rec['chart'] == "Bar Chart":
                 agg = df.groupby(rec['x'])[rec['y']].sum().reset_index().sort_values(rec['y'], ascending=False).head(10)
                 fig = px.bar(agg, x=rec['x'], y=rec['y'])
