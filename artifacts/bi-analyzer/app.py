@@ -160,7 +160,7 @@ def generate_bi_readiness_report(profile, issues, suggestions, chart_recs):
     Missing data: {profile['missing']}
     """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-flash-latest",
         contents=f"""You are a senior BI consultant. Based on this analysis, write:
         1. A BI Readiness Score out of 10 with justification
         2. Top 3 priority fixes before building dashboards
