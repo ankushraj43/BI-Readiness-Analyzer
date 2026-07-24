@@ -227,32 +227,137 @@ if uploaded_file is not None:
         else:
             st.info("No cleansing needed.")
 
-        # --- Step 4: Chart Recommendations ---
-        st.subheader("📊 Recommended KPIs & Visualizations")
+        # --- Chart Insights ---
+        st.subheader("📊 Insight Charts")
         classification = classify_columns(df)
         chart_recs = recommend_charts(df, classification)
+        numeric_cols = [c for c, t in classification.items() if t == 'numeric']
+        categorical_cols = [c for c, t in classification.items() if t == 'categorical']
+        datetime_cols = [c for c, t in classification.items() if t == 'datetime']
 
-        for rec in chart_recs:
-            st.markdown(f"**{rec['kpi']}** — *{rec['chart']}*")
-            st.caption(rec['why'])
-            if rec['chart'] == "Line Chart":
-                tmp = df[[rec['x'], rec['y']]].copy()
-                tmp[rec['x']] = pd.to_datetime(tmp[rec['x']], errors='coerce')
-                tmp = tmp.dropna(subset=[rec['x']])
-                tmp = tmp.set_index(rec['x']).resample('ME')[rec['y']].sum().reset_index()
-                tmp[rec['x']] = tmp[rec['x']].dt.strftime('%Y-%m')
-                fig = px.line(tmp, x=rec['x'], y=rec['y'], labels={rec['x']: 'Month'})
-            elif rec['chart'] == "Bar Chart":
-                agg = df.groupby(rec['x'])[rec['y']].sum().reset_index().sort_values(rec['y'], ascending=False).head(10)
-                fig = px.bar(agg, x=rec['x'], y=rec['y'])
-            elif rec['chart'] == "Scatter Plot":
-                fig = px.scatter(df, x=rec['x'], y=rec['y'])
-            elif rec['chart'] == "Pie/Treemap":
-                agg = df[rec['x']].value_counts().reset_index()
-                agg.columns = [rec['x'], 'count']
-                fig = px.pie(agg, names=rec['x'], values='count')
+        # 1. Missing Data Bar
+        st.markdown("#### 🔴 Missing Data by Column")
+        missing_pct = (df.isnull().mean() * 100).round(1).reset_index()
+        missing_pct.columns = ['Column', 'Missing %']
+        missing_pct = missing_pct[missing_pct['Missing %'] > 0]
+        if not missing_pct.empty:
+            fig = px.bar(missing_pct.sort_values('Missing %', ascending=False),
+                         x='Column', y='Missing %', color='Missing %',
+                         color_continuous_scale='Reds',
+                         title='Missing Data % by Column')
             st.plotly_chart(fig, use_container_width=True)
-            st.divider()
+        else:
+            st.success("✅ No missing data — dataset is complete.")
+
+        # 2. Correlation Heatmap
+        if len(numeric_cols) >= 2:
+            st.markdown("#### 🔗 Correlation Heatmap")
+            corr = df[numeric_cols].corr().round(2)
+            fig = px.imshow(corr, text_auto=True, color_continuous_scale='RdBu_r',
+                            zmin=-1, zmax=1, aspect='auto',
+                            title='Numeric Column Correlations (−1 = inverse, +1 = strong positive)')
+            st.plotly_chart(fig, use_container_width=True)
+
+        # 3. Distributions (Histogram + Box marginal)
+        if numeric_cols:
+            st.markdown("#### 📐 Value Distributions")
+            cols_to_show = numeric_cols[:4]
+            grid = st.columns(2)
+            for i, col in enumerate(cols_to_show):
+                fig = px.histogram(df, x=col, nbins=40, marginal='box',
+                                   title=f'Distribution — {col}',
+                                   color_discrete_sequence=['#636EFA'])
+                fig.update_layout(bargap=0.05)
+                grid[i % 2].plotly_chart(fig, use_container_width=True)
+
+        # 4. Monthly Trend (multi-metric)
+        if datetime_cols and numeric_cols:
+            st.markdown("#### 📅 Monthly Trends")
+            date_col = datetime_cols[0]
+            metrics = numeric_cols[:3]
+            tmp = df[[date_col] + metrics].copy()
+            tmp[date_col] = pd.to_datetime(tmp[date_col], errors='coerce')
+            tmp = tmp.dropna(subset=[date_col]).set_index(date_col)
+            tmp = tmp.resample('ME').sum().reset_index()
+            tmp[date_col] = tmp[date_col].dt.strftime('%Y-%m')
+            fig = px.line(tmp, x=date_col, y=metrics,
+                          title='Monthly Trend by Metric', markers=True)
+            st.plotly_chart(fig, use_container_width=True)
+
+            # 5. Month-over-Month % Change
+            if len(tmp) > 1:
+                st.markdown("#### 📈 Month-over-Month % Change")
+                mom = tmp.set_index(date_col)[metrics[0]].pct_change().mul(100).round(1).reset_index()
+                mom.columns = [date_col, 'MoM %']
+                fig = px.bar(mom.dropna(), x=date_col, y='MoM %',
+                             color='MoM %', color_continuous_scale='RdYlGn',
+                             title=f'MoM % Change — {metrics[0]}')
+                fig.add_hline(y=0, line_dash='dash', line_color='grey')
+                st.plotly_chart(fig, use_container_width=True)
+
+        # 6. Pareto Analysis
+        if categorical_cols and numeric_cols:
+            st.markdown("#### 🏆 Pareto Analysis (80/20 Rule)")
+            cat_col, num_col = categorical_cols[0], numeric_cols[0]
+            pareto = (df.groupby(cat_col)[num_col].sum()
+                        .sort_values(ascending=False).head(15).reset_index())
+            pareto['Cumulative %'] = (pareto[num_col].cumsum() /
+                                      pareto[num_col].sum() * 100).round(1)
+            fig = go.Figure()
+            fig.add_bar(x=pareto[cat_col], y=pareto[num_col],
+                        name=num_col, marker_color='#636EFA')
+            fig.add_scatter(x=pareto[cat_col], y=pareto['Cumulative %'],
+                            name='Cumulative %', yaxis='y2',
+                            line=dict(color='crimson', width=2),
+                            marker=dict(size=6))
+            fig.add_hline(y=80, line_dash='dot', line_color='orange',
+                          annotation_text='80%', yref='y2')
+            fig.update_layout(
+                title=f'Pareto: {num_col} by {cat_col}',
+                yaxis2=dict(overlaying='y', side='right',
+                            range=[0, 110], ticksuffix='%'),
+                legend=dict(x=0.7, y=0.95)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        # 7. Box Plot by Category
+        if categorical_cols and numeric_cols:
+            st.markdown("#### 📦 Distribution by Category")
+            cat_col = categorical_cols[0]
+            top_cats = df[cat_col].value_counts().head(10).index
+            filtered = df[df[cat_col].isin(top_cats)]
+            fig = px.box(filtered, x=cat_col, y=numeric_cols[0],
+                         color=cat_col, points='outliers',
+                         title=f'{numeric_cols[0]} spread by {cat_col}')
+            st.plotly_chart(fig, use_container_width=True)
+
+        # 8. Scatter Matrix
+        if len(numeric_cols) >= 3:
+            st.markdown("#### 🔍 Scatter Matrix — Numeric Relationships")
+            dims = numeric_cols[:4]
+            color_col = categorical_cols[0] if categorical_cols else None
+            plot_df = df.copy()
+            if color_col:
+                top_cats = df[color_col].value_counts().head(8).index
+                plot_df = plot_df[plot_df[color_col].isin(top_cats)]
+            fig = px.scatter_matrix(plot_df, dimensions=dims, color=color_col,
+                                    title='Scatter Matrix — spot clusters & correlations')
+            fig.update_traces(diagonal_visible=False)
+            st.plotly_chart(fig, use_container_width=True)
+
+        # 9. Stacked Bar Breakdown
+        if len(categorical_cols) >= 2 and numeric_cols:
+            st.markdown("#### 🧱 Stacked Breakdown")
+            cat1, cat2, num = categorical_cols[0], categorical_cols[1], numeric_cols[0]
+            top1 = df[cat1].value_counts().head(8).index
+            top2 = df[cat2].value_counts().head(8).index
+            stacked = (df[df[cat1].isin(top1) & df[cat2].isin(top2)]
+                       .groupby([cat1, cat2])[num].sum().reset_index())
+            fig = px.bar(stacked, x=cat1, y=num, color=cat2, barmode='stack',
+                         title=f'{num} by {cat1}, stacked by {cat2}')
+            st.plotly_chart(fig, use_container_width=True)
+
+        st.divider()
 
         # --- Step 4: Gemini BI Readiness Report ---
         if st.button("Generate BI Readiness Report"):
