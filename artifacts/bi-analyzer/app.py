@@ -16,8 +16,12 @@ st.set_page_config(
 st.title("📊 BI Readiness Analyzer")
 st.markdown("Upload a CSV or Excel file to assess your data's readiness for Business Intelligence.")
 
-# --- Gemini Client ---
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+# --- Gemini Client (lazy init) ---
+def get_gemini_client():
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
+    return genai.Client(api_key=api_key)
 
 
 # --- Step 3: Profiling, Validation, Cleansing Functions ---
@@ -159,7 +163,7 @@ def generate_bi_readiness_report(profile, issues, suggestions, chart_recs):
     Recommended KPIs/charts: {[r['kpi'] + ' (' + r['chart'] + ')' for r in chart_recs]}
     Missing data: {profile['missing']}
     """
-    response = client.models.generate_content(
+    response = get_gemini_client().models.generate_content(
         model="gemini-flash-latest",
         contents=f"""You are a senior BI consultant. Based on this analysis, write:
         1. A BI Readiness Score out of 10 with justification
